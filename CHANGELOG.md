@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - Three new built-in providers: Celeris (`celeris-1.1-decision`), Fastino (`fastino/GLiDE`), and Subquadratic (`subq-snap-latest` and 1.1-1.3), bringing the registry to 17 providers.
 - Baseten `bison` and `groundhog` models plus OpenRouter `microsoft/microsoft-decision-1`.
