@@ -52,24 +52,27 @@ Stage 3 calls a decision model on `write` and `edit` diffs when the change meets
 
 ## Supported providers
 
-All 14 built-in providers map onto three wire dialects (`systemone`, `gemini-decisions`, and `openai-decisions`).
+All 17 built-in providers map onto three wire dialects (`systemone`, `gemini-decisions`, and `openai-decisions`).
 
 | Provider | Dialect | Default model | Auth |
 | --- | --- | --- | --- |
-| Liquid AI | `systemone` | `d1.2` | `LIQUID_API_KEY` or `/decision providers` |
+| Liquid AI | `systemone` | `d1.3-ultra` | `LIQUID_API_KEY` or `/decision providers` |
 | Perplexity | `systemone` | `pplx-decider-latest` | `PERPLEXITY_API_KEY` |
 | Inception Labs | `systemone` | `mercury-decide` | `INCEPTION_API_KEY` |
-| Baseten | `systemone` | `baseten-decision-1` | `BASETEN_API_KEY` |
-| Nace AI | `systemone` | `nace-decision-1` | `NACE_API_KEY` |
-| TypeSafe (Jev) | `systemone` | `jev-1` | `JEV_API_KEY` or `TYPESAFE_API_KEY` |
-| OpenRouter | `systemone` | `liquid/d1.2` | `OPENROUTER_API_KEY` |
-| Opper AI | `systemone` | `opper-decision-1` | `OPPER_API_KEY` |
+| Baseten | `systemone` | `decision-models/baseten-bison-latest` | `BASETEN_API_KEY` |
+| Nace AI | `systemone` | `drex-latest` | `NACE_API_KEY` |
+| TypeSafe (Jev) | `systemone` | `jev-latest` | `TYPESAFE_API_KEY` |
+| OpenRouter | `systemone` | `typesafe/jev-1.14` | `OPENROUTER_API_KEY` |
+| Opper AI | `systemone` | `typesafe/jev-1.14.0` | `OPPER_API_KEY` |
 | Google Gemini | `gemini-decisions` | `gemini-decision-1` | `GEMINI_API_KEY` |
 | OpenAI | `openai-decisions` | `gpt-6-luna` | `OPENAI_API_KEY` |
 | Cloudflare Workers AI | `cloudflare-clef` | `clef-flash` | `CLOUDFLARE_API_TOKEN` |
-| Upstage | `systemone` | `solar-decision-1` | `UPSTAGE_API_KEY` |
-| Ollama (Local) | `systemone` | `decision-local` | Local endpoint, no key required |
-| Custom Endpoint | `systemone` | `custom-decision` | Base URL + optional API key |
+| Celeris | `systemone` | `celeris-1.1-decision` | `CELERIS_API_KEY` |
+| Fastino (GLiDE) | `systemone` | `fastino/GLiDE` | `FASTINO_API_KEY` |
+| Subquadratic (SubQ) | `systemone` | `subq-snap-latest` | `SUBQ_API_KEY` |
+| Upstage | `systemone` | `solar-decide` | `UPSTAGE_API_KEY` |
+| Ollama (Local) | `systemone` | `clef-flash` | Local endpoint, no key required |
+| Custom Endpoint | `systemone` | `default` | Base URL + optional API key |
 
 ## Commands
 
@@ -77,7 +80,7 @@ All 14 built-in providers map onto three wire dialects (`systemone`, `gemini-dec
 | --- | --- |
 | `/decision` | Open the main menu (Guard, Providers, Models, Usage) |
 | `/decision guard` | Choose preset (`BALANCED`, `STRICT`, `LIGHT`, `OFF`) and toggle stages |
-| `/decision providers` | Connect, test, or disconnect any of the 14 providers |
+| `/decision providers` | Connect, test, or disconnect any of the 17 providers |
 | `/decision models` | Set primary and fallback provider/model pairs |
 | `/decision usage` | View requests, tokens, and estimated cost for active providers (`Today`, `7d`, `30d`, `All`), with trash-backed reset and undo |
 

@@ -1,4 +1,4 @@
-// 14 built-in decision model providers, 3 wire dialect adapters, live discovery, auto-wiring, probe, and failover circuit breaker.
+// 17 built-in decision model providers, 3 wire dialect adapters, live discovery, auto-wiring, probe, and failover circuit breaker.
 
 import { session } from "./state.ts";
 import { readAuthStore, readConfig, recordUsage, writeConfig } from "./store.ts";
@@ -32,9 +32,9 @@ export const PROVIDERS: ProviderSpec[] = [
     dialect: "systemone",
     keyEnv: "LIQUID_API_KEY",
     keyHint: "console.liquid.ai > API Keys",
-    defaultModel: "d1.2",
-    models: ["d1.2", "d1.2-ultra"],
-    usdPerMTok: { "d1.2": 0.02, "d1.2-ultra": 0.042 },
+    defaultModel: "d1.3-ultra",
+    models: ["d1.3-ultra", "d1.2-ultra", "d1.2"],
+    usdPerMTok: { "d1.3-ultra": 0.042, "d1.2-ultra": 0.042, "d1.2": 0.02 },
   },
   {
     id: "perplexity",
@@ -76,15 +76,19 @@ export const PROVIDERS: ProviderSpec[] = [
     dialect: "systemone",
     keyEnv: "BASETEN_API_KEY",
     keyHint: "app.baseten.co > Settings > API keys",
-    defaultModel: "decision-models/baseten-mammoth-27b-latest",
+    defaultModel: "decision-models/baseten-bison-latest",
     models: [
+      "decision-models/baseten-bison-latest",
       "decision-models/baseten-mammoth-27b-latest",
       "decision-models/baseten-elephant-9b-latest",
+      "decision-models/baseten-groundhog-latest",
       "decision-models/baseten-joey-2b-latest",
     ],
     usdPerMTok: {
+      "decision-models/baseten-bison-latest": 0.1,
       "decision-models/baseten-mammoth-27b-latest": 0.1,
       "decision-models/baseten-elephant-9b-latest": 0.04,
+      "decision-models/baseten-groundhog-latest": 0.035,
       "decision-models/baseten-joey-2b-latest": 0.01,
     },
   },
@@ -130,6 +134,7 @@ export const PROVIDERS: ProviderSpec[] = [
       "inception/mercury-decide",
       "cloudflare/clef-flash",
       "openai/gpt-6-luna-decisions",
+      "microsoft/microsoft-decision-1",
     ],
     usdPerMTok: {
       "typesafe/jev-1.14": 0.042,
@@ -137,6 +142,7 @@ export const PROVIDERS: ProviderSpec[] = [
       "inception/mercury-decide": 0.02,
       "cloudflare/clef-flash": 0.038,
       "openai/gpt-6-luna-decisions": 0.1,
+      "microsoft/microsoft-decision-1": 0.04,
     },
   },
   {
@@ -203,6 +209,50 @@ export const PROVIDERS: ProviderSpec[] = [
     defaultModel: "clef-flash",
     models: ["clef-flash", "clef", "clef-omni"],
     usdPerMTok: { "clef-flash": 0.038, clef: 0.24, "clef-omni": 0.15 },
+  },
+  {
+    id: "celeris",
+    label: "Celeris",
+    short: "Celeris",
+    endpoint: "https://inference.celeris.ai/celeris-1-decision/v1/systemone",
+    endpointDisplay: "inference.celeris.ai/celeris-1-decision",
+    dialect: "systemone",
+    keyEnv: "CELERIS_API_KEY",
+    keyHint: "console.celeris.ai > API Keys",
+    defaultModel: "celeris-1.1-decision",
+    models: ["celeris-1.1-decision"],
+    usdPerMTok: { "celeris-1.1-decision": 0.004 },
+  },
+  {
+    id: "fastino",
+    label: "Fastino (GLiDE)",
+    short: "Fastino",
+    endpoint: "https://api.fastino.ai/v1/systemone",
+    endpointDisplay: "api.fastino.ai/v1/systemone",
+    dialect: "systemone",
+    keyEnv: "FASTINO_API_KEY",
+    keyHint: "fastino.ai > Settings > API Keys",
+    defaultModel: "fastino/GLiDE",
+    models: ["fastino/GLiDE"],
+    usdPerMTok: { "fastino/GLiDE": 0.04 },
+  },
+  {
+    id: "subquadratic",
+    label: "Subquadratic (SubQ)",
+    short: "SubQ",
+    endpoint: "https://api.subq.ai/v1/systemone",
+    endpointDisplay: "api.subq.ai/v1/systemone",
+    dialect: "systemone",
+    keyEnv: "SUBQ_API_KEY",
+    keyHint: "subq.ai > API Keys",
+    defaultModel: "subq-snap-latest",
+    models: ["subq-snap-latest", "subq-snap-1.3", "subq-snap-1.2", "subq-snap-1.1"],
+    usdPerMTok: {
+      "subq-snap-latest": 0.04,
+      "subq-snap-1.3": 0.04,
+      "subq-snap-1.2": 0.04,
+      "subq-snap-1.1": 0.04,
+    },
   },
   {
     id: "upstage",
