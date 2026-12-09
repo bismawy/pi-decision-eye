@@ -17,12 +17,13 @@ import {
 import { session } from "../extensions/state.ts";
 import { readConfig, readUsageWindow } from "../extensions/store.ts";
 
-describe("Built-in 14 providers & 3 wire dialect adapters", () => {
-  it("ships all 14 verified decision providers including ClaimBench entries", () => {
-    assert.equal(PROVIDERS.length, 14);
+describe("Built-in 17 providers & 3 wire dialect adapters", () => {
+  it("ships all 17 verified decision providers including Decision Index entries", () => {
+    assert.equal(PROVIDERS.length, 17);
     for (const id of [
       "liquid", "perplexity", "inception", "baseten", "nace", "typesafe",
-      "openrouter", "opper", "gemini", "openai", "cloudflare", "upstage", "ollama", "custom",
+      "openrouter", "opper", "gemini", "openai", "cloudflare",
+      "celeris", "fastino", "subquadratic", "upstage", "ollama", "custom",
     ]) {
       assert.ok(providerById(id), `missing provider ${id}`);
     }

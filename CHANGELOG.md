@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- Three new built-in providers: Celeris (`celeris-1.1-decision`), Fastino (`fastino/GLiDE`), and Subquadratic (`subq-snap-latest` and 1.1-1.3), bringing the registry to 17 providers.
+- Baseten `bison` and `groundhog` models plus OpenRouter `microsoft/microsoft-decision-1`.
+
+### Changed
+- Liquid AI default model to `d1.3-ultra` and Baseten default to `decision-models/baseten-bison-latest`.
+
 ## [0.1.1] - 2026-11-20
 
 ### Added
