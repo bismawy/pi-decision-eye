@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- Republished as 0.2.1 because the original 0.2.0 was unpublished from npm and version numbers cannot be reused. No code changes.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
