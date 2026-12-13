@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Verify tag matches package.json version
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED="v$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$EXPECTED" ]; then
+            echo "Tag mismatch: tag=$TAG, package.json=$EXPECTED" >&2
+            exit 1
+          fi
+
+      - name: Test and render check
+        run: |
+          npm test
+          npm run render-check
+
+      - name: Publish to npm (OIDC Trusted Publishing)
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == *-* ]]; then
+            DIST_TAG="next"
+          else
+            DIST_TAG="latest"
+          fi
+          echo "DIST_TAG=$DIST_TAG" >> "$GITHUB_ENV"
+          npm publish --provenance --access public --tag "$DIST_TAG"
+
+      - name: Verify npm dist-tag live
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          for i in 1 2 3 4 5 6; do
+            LIVE="$(curl -sf "https://registry.npmjs.org/@bismawy%2fpi-decision-eye" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{const j=JSON.parse(d);console.log(j['dist-tags'][process.env.DIST_TAG]||'')})")"
+            if [ "$LIVE" = "$VERSION" ]; then
+              echo "Verified npm dist-tag ${DIST_TAG}=${LIVE}"
+              exit 0
+            fi
+            echo "Attempt $i: dist-tag ${DIST_TAG}=${LIVE:-<empty>}, expected ${VERSION}; retrying in 15s"
+            sleep 15
+          done
+          echo "Failed to verify npm dist-tag ${DIST_TAG}=${VERSION}" >&2
+          exit 1
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "GitHub Release $TAG already exists"
+            exit 0
+          fi
+          FLAGS=(--generate-notes)
+          if [[ "$TAG" == *-* ]]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" "${FLAGS[@]}"
