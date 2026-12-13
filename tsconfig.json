@@ -11,13 +11,16 @@
       "node"
     ],
     "typeRoots": [
+      "./node_modules/@types",
       "../pi-arnative/node_modules/@types"
     ],
     "paths": {
       "@earendil-works/pi-tui": [
+        "./node_modules/@earendil-works/pi-tui/dist/index.d.ts",
         "../pi-arnative/node_modules/@earendil-works/pi-tui/dist/index.d.ts"
       ],
       "@earendil-works/pi-coding-agent": [
+        "./node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts",
         "../pi-arnative/node_modules/@earendil-works/pi-coding-agent/dist/index.d.ts"
       ]
     }
