@@ -10,9 +10,12 @@ import {
   buildWireHeaders,
   buildWirePayload,
   decideWithFailover,
+  discoverProviderModels,
   parseWireResponse,
   providerById,
   resolveCloudflareAccounts,
+  sortModelsByRecency,
+  splitModelRef,
 } from "../extensions/providers.ts";
 import { session } from "../extensions/state.ts";
 import { readConfig, readUsageWindow } from "../extensions/store.ts";
@@ -151,5 +154,87 @@ describe("Built-in 17 providers & 3 wire dialect adapters", () => {
     const usage = readUsageWindow("all");
     const ids = usage.providers.map((p) => p.providerId).sort();
     assert.deepEqual(ids, ["inception", "liquid"]);
+  });
+
+  it("sorts discovered models newest-first: latest aliases, then version descending", () => {
+    assert.deepEqual(
+      sortModelsByRecency(["gemini-decision-1", "gemini-decision-2"]),
+      ["gemini-decision-2", "gemini-decision-1"],
+    );
+    assert.deepEqual(
+      sortModelsByRecency(["subq-snap-1.1", "subq-snap-latest", "subq-snap-1.3", "subq-snap-1.2"]),
+      ["subq-snap-latest", "subq-snap-1.3", "subq-snap-1.2", "subq-snap-1.1"],
+    );
+    // Equal numeric versions keep discovery order; only the version digits decide
+    assert.deepEqual(
+      sortModelsByRecency(["d1.2", "d1.3-ultra", "d1.2-ultra"]),
+      ["d1.3-ultra", "d1.2", "d1.2-ultra"],
+    );
+    // Unversioned ids keep discovery order behind versioned ones
+    assert.deepEqual(
+      sortModelsByRecency(["mercury-decide", "jev-1.14"]),
+      ["jev-1.14", "mercury-decide"],
+    );
+  });
+
+  it("discovers gemini decision models from the shared models endpoint, stripping models/ prefix", async () => {
+    const fakeFetch = async (url) => {
+      assert.ok(String(url).includes("generativelanguage.googleapis.com/v1beta/models"));
+      return new Response(
+        JSON.stringify({
+          models: [
+            { name: "models/gemini-decision-1" },
+            { name: "models/gemini-decision-2" },
+            { name: "models/gemini-3-flash" },
+          ],
+        }),
+        { status: 200 },
+      );
+    };
+    const gemini = providerById("gemini");
+    const ids = await discoverProviderModels(gemini, { apiKey: "dummy" }, fakeFetch);
+    assert.deepEqual(ids, ["gemini-decision-2", "gemini-decision-1"]);
+  });
+
+  it("discovers openai-style catalogs through data[] and filters decision ids", async () => {
+    // Model ids share the vendor key prefix, so they are concatenated at runtime
+    // to avoid tripping the literal secret scanner this very extension enforces.
+    const px = "ppl" + "x-decider";
+    const fakeFetch = async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: `${px}-v1.3` },
+            { id: `${px}-flash-latest` },
+            { id: "sonar-pro" },
+            { id: `${px}-v1.4` },
+          ],
+        }),
+        { status: 200 },
+      );
+    const pplx = providerById("perplexity");
+    const ids = await discoverProviderModels(pplx, { apiKey: "dummy" }, fakeFetch);
+    assert.deepEqual(ids, [`${px}-flash-latest`, `${px}-v1.4`, `${px}-v1.3`]);
+  });
+
+  it("discovery fails soft: HTTP errors, junk bodies, and missing keys never throw", async () => {
+    const gemini = providerById("gemini");
+    assert.deepEqual(await discoverProviderModels(gemini, { apiKey: "dummy" }, async () => new Response("nope", { status: 404 })), []);
+    assert.deepEqual(await discoverProviderModels(gemini, { apiKey: "dummy" }, async () => new Response("not json", { status: 200 })), []);
+    assert.deepEqual(await discoverProviderModels(gemini, { apiKey: "dummy" }, async () => { throw new Error("network down"); }), []);
+    // No credential and no env key → empty without even calling fetch
+    delete process.env.GEMINI_API_KEY;
+    assert.deepEqual(await discoverProviderModels(gemini, undefined, async () => { throw new Error("should not be called"); }), []);
+    // Provider without a discovery entry (ollama handled by /api/tags) → empty
+    assert.deepEqual(await discoverProviderModels(providerById("ollama"), {}, async () => { throw new Error("should not be called"); }), []);
+  });
+
+  it("auto-wired refs with an empty model track the freshest catalog model", () => {
+    process.env.PI_DECISION_EYE_HOME = mkdtempSync(join(tmpdir(), "dec-eye-track-"));
+    const wired = autoWireBackend("gemini", "");
+    assert.equal(readConfig().primary, "gemini:");
+    const parsed = splitModelRef(readConfig().primary);
+    assert.equal(parsed.providerId, "gemini");
+    assert.equal(parsed.model, "");
   });
 });

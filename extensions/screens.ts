@@ -17,6 +17,7 @@ import {
   autoWireBackend,
   buildEndpointUrl,
   clefBudgetStatus,
+  discoverProviderModels,
   isCloudflareAccountId,
   isPlausibleKey,
   listCatalog,
@@ -28,6 +29,7 @@ import {
   resolveBackendChain,
   resolveCloudflareAccounts,
   resolveProviderStatus,
+  setLiveModels,
 } from "./providers.ts";
 import type { CatalogItem, ProviderSpec } from "./providers.ts";
 import { KEY_SETS, PRESETS, glyphs, keybind, keycap, nextPreset, session, syncStatus } from "./state.ts";
@@ -776,7 +778,11 @@ async function runProviderLogin(ctx: any, provider: ProviderSpec): Promise<void>
     }
   }
 
-  const model = provider.defaultModel;
+  // Prefer the newest live catalog entry so freshly released decision models
+  // are used without waiting for a package update; fall back to the static default.
+  const discovered = await discoverProviderModels(provider, { apiKey });
+  if (discovered.length > 0) setLiveModels(provider.id, discovered);
+  const model = discovered[0] ?? provider.defaultModel;
   const url = buildEndpointUrl(provider, model, { apiKey, accountId });
   ctx.ui.notify(`[pi-decision-eye] Verifying ${provider.label} (${model})...`, "info");
   const probe = await probeBackend({
@@ -796,7 +802,10 @@ async function runProviderLogin(ctx: any, provider: ProviderSpec): Promise<void>
 
   saveCredential(provider.id, { apiKey, ...(accountId ? { accountId } : {}) });
   session.latencyMs.set(provider.id, probe);
-  const wired = autoWireBackend(provider.id, model);
+  // Auto-wired refs track the freshest catalog model (`provider:` = empty model
+  // resolves to modelsForProvider()[0] at runtime), so new releases apply
+  // automatically. Manually assigned refs in the Models screen stay pinned.
+  const wired = autoWireBackend(provider.id, "");
   syncStatus(ctx, wired.config.preset, resolveBackendChain(wired.config)[0]?.model);
   ctx.ui.notify(
     `[pi-decision-eye] Connected ${provider.label} (${probe.detail})${wired.assigned ? ` · auto-set as ${wired.assigned}` : ""}.`,

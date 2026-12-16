@@ -179,9 +179,9 @@ export const PROVIDERS: ProviderSpec[] = [
     dialect: "gemini-decisions",
     keyEnv: "GEMINI_API_KEY",
     keyHint: "aistudio.google.com > API Keys",
-    defaultModel: "gemini-decision-1",
-    models: ["gemini-decision-1"],
-    usdPerMTok: { "gemini-decision-1": 0.1 },
+    defaultModel: "gemini-decision-2",
+    models: ["gemini-decision-2", "gemini-decision-1"],
+    usdPerMTok: { "gemini-decision-2": 0.1, "gemini-decision-1": 0.1 },
   },
   {
     id: "openai",
@@ -755,7 +755,113 @@ export async function refreshLiveModels(store: AuthStore = readAuthStore(), fetc
       })
   );
 
+  // Universal catalog sweep for every provider with a documented `/models`
+  // endpoint (Gemini decisions, Liquid, OpenAI, OpenAI-compatible systemone hosts).
+  // Keeps model lists fresh across releases — e.g. gemini-decision-2 superseding
+  // gemini-decision-1 — with zero manual updates. Static catalog covers failures.
+  for (const id of Object.keys(DISCOVERY)) {
+    const provider = providerById(id);
+    if (!provider) continue;
+    tasks.push(
+      discoverProviderModels(provider, store.providers[id], fetchImpl)
+        .then((ids) => {
+          if (ids.length > 0) setLiveModels(id, ids);
+        })
+        .catch(() => {})
+    );
+  }
+
   await Promise.allSettled(tasks);
+}
+
+// --- Universal decision model catalog discovery ---
+
+/**
+ * `/models` endpoint + discovery filter per provider. All endpoints fail soft:
+ * when unreachable or answering with an unexpected shape, the static catalog
+ * keeps working, so a missing or incompatible endpoint never breaks the guard.
+ */
+const DISCOVERY: Record<string, { url: string; filter: RegExp; stripPrefix?: string }> = {
+  liquid: { url: "https://api.liquid.ai/decisions/v1/models", filter: /^d\d/i },
+  perplexity: { url: "https://api.perplexity.ai/v1/models", filter: /decider/i },
+  inception: { url: "https://api.inceptionlabs.ai/v1/models", filter: /decide|mercury/i },
+  baseten: { url: "https://inference.baseten.co/v1/models", filter: /bison|mammoth|elephant|groundhog|joey/i },
+  typesafe: { url: "https://api.typesafe.ai/v1/models", filter: /jev/i },
+  opper: { url: "https://api.opper.ai/v3/compat/v1/models", filter: /jev|ultra|decider|reflex|decision/i },
+  gemini: { url: "https://generativelanguage.googleapis.com/v1beta/models", filter: /decision/i, stripPrefix: "models/" },
+  openai: { url: "https://api.openai.com/v1/models", filter: /gpt-6|decis|luna/i },
+  celeris: { url: "https://inference.celeris.ai/celeris-1-decision/v1/models", filter: /celeris/i },
+  fastino: { url: "https://api.fastino.ai/v1/models", filter: /glide|fastino/i },
+  subquadratic: { url: "https://api.subq.ai/v1/models", filter: /subq|snap/i },
+  upstage: { url: "https://api.upstage.ai/v1/models", filter: /decide|solar/i },
+};
+
+/** Pulls model ids out of the three common catalog shapes (OpenAI-style `{data}`, bare `{models}`, or array). */
+function extractModelIds(json: any): string[] {
+  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
+  return list.map((m: any) => String(m?.id ?? m?.name ?? "")).filter(Boolean);
+}
+
+/**
+ * Version-aware ordering: `-latest` aliases first (they always track the newest
+ * release), then models sorted by their last embedded version descending
+ * (`gemini-decision-2` before `gemini-decision-1`, `d1.3-ultra` before `d1.2`),
+ * unversioned ids last in discovery order.
+ */
+export function sortModelsByRecency(ids: string[]): string[] {
+  const versionOf = (id: string): number[] | null => {
+    const matches = [...id.replace(/-latest$/i, "").matchAll(/(\d+(?:\.\d+)*)/g)];
+    if (matches.length === 0) return null;
+    return matches[matches.length - 1][1].split(".").map(Number);
+  };
+  const cmpVersion = (a: number[], b: number[]): number => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const d = (b[i] ?? 0) - (a[i] ?? 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  };
+  return ids
+    .map((id, index) => ({ id, index, latest: /(^|[-./])latest$/i.test(id) || /-latest$/i.test(id), version: versionOf(id) }))
+    .sort((x, y) => {
+      if (x.latest !== y.latest) return x.latest ? -1 : 1;
+      if (x.version && y.version) return cmpVersion(x.version, y.version) || x.index - y.index;
+      if (x.version) return -1;
+      if (y.version) return 1;
+      return x.index - y.index;
+    })
+    .map((e) => e.id);
+}
+
+/**
+ * Fetches the live model catalog for one provider using its stored or env credential.
+ * Returns ids newest-first, or an empty array when the endpoint is missing, blocked,
+ * or answers with an unexpected shape. Never throws.
+ */
+export async function discoverProviderModels(
+  provider: ProviderSpec,
+  credential: { apiKey?: string } | undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string[]> {
+  const spec = DISCOVERY[provider.id];
+  if (!spec) return [];
+  const apiKey = credential?.apiKey ?? process.env[provider.keyEnv]?.trim() ?? "";
+  if (!apiKey && !provider.keyOptional) return [];
+  try {
+    const headers: Record<string, string> = {};
+    if (apiKey) {
+      if (provider.dialect === "gemini-decisions") headers["x-goog-api-key"] = apiKey;
+      else headers.Authorization = `Bearer ${apiKey}`;
+    }
+    const res = await fetchImpl(spec.url, { headers, signal: AbortSignal.timeout(3500) });
+    if (!res.ok) return [];
+    let ids = extractModelIds(await res.json());
+    if (spec.stripPrefix) ids = ids.filter((id) => id.startsWith(spec.stripPrefix!)).map((id) => id.slice(spec.stripPrefix!.length));
+    ids = [...new Set(ids.filter((id) => spec.filter.test(id)))];
+    return sortModelsByRecency(ids);
+  } catch {
+    return [];
+  }
 }
 
 // --- Live Connectivity & Latency Probe ---
