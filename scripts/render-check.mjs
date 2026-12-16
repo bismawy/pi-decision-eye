@@ -89,7 +89,7 @@ const {
   showRootMenu,
   showUsageScreen,
 } = await import("../extensions/screens.ts");
-const { recordUsage } = await import("../extensions/store.ts");
+const { recordUsage, saveCredential, writeConfig, defaultConfig } = await import("../extensions/store.ts");
 
 // Strict Pi theme mock: throws on unknown color tokens such as `accentSoft`
 const ALLOWED_TOKENS = new Set([
@@ -184,8 +184,15 @@ await showProvidersScreen(makeMockCtx("providers", (c) => {
   c.handleInput?.("\x7f");
 }), true);
 
-// 4. Models screen
-await showModelsScreen(makeMockCtx("models", (c) => c.handleInput?.("\t")), true);
+// 4. Models screen (including auto-latest `provider:` ref rendering)
+saveCredential("gemini", { apiKey: "dummy-render-key" });
+writeConfig({ ...defaultConfig(), primary: "gemini:" });
+await showModelsScreen(makeMockCtx("models", (c) => {
+  const rendered = stripAnsi(c.render(80).join("\n"));
+  assert.ok(rendered.includes("auto-latest"), "models screen must display auto-latest for provider: refs");
+  assert.ok(rendered.includes("primary"), "models screen must mark active row for provider: refs");
+  c.handleInput?.("\t");
+}), true);
 
 // 5. Usage screen (empty state)
 await showUsageScreen(makeMockCtx("usage-empty"), true);

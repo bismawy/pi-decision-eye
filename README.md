@@ -26,7 +26,7 @@ pi -e ./extensions/index.ts
 2. Pick any provider from the list and paste its API key.
    - Cloud providers need only an API key.
    - Cloudflare Workers AI discovers your Account ID from the API token automatically.
-   - The first connected provider becomes your primary model. The second becomes your fallback.
+   - The first connected provider becomes your primary model. The second becomes your fallback. Auto-connected slots track the freshest catalog model, so newly released decision models apply without a package update; manual picks in `/decision models` stay pinned.
 3. Optional: switch Guard presets in `/decision guard` (`BALANCED`, `STRICT`, `LIGHT`, or `OFF`).
 
 ## Three-stage guard
@@ -64,7 +64,7 @@ All 17 built-in providers map onto three wire dialects (`systemone`, `gemini-dec
 | TypeSafe (Jev) | `systemone` | `jev-latest` | `TYPESAFE_API_KEY` |
 | OpenRouter | `systemone` | `typesafe/jev-1.14` | `OPENROUTER_API_KEY` |
 | Opper AI | `systemone` | `typesafe/jev-1.14.0` | `OPPER_API_KEY` |
-| Google Gemini | `gemini-decisions` | `gemini-decision-1` | `GEMINI_API_KEY` |
+| Google Gemini | `gemini-decisions` | `gemini-decision-2` (auto-tracks newest) | `GEMINI_API_KEY` |
 | OpenAI | `openai-decisions` | `gpt-6-luna` | `OPENAI_API_KEY` |
 | Cloudflare Workers AI | `cloudflare-clef` | `clef-flash` | `CLOUDFLARE_API_TOKEN` |
 | Celeris | `systemone` | `celeris-1.1-decision` | `CELERIS_API_KEY` |

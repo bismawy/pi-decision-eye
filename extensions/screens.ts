@@ -17,6 +17,7 @@ import {
   autoWireBackend,
   buildEndpointUrl,
   clefBudgetStatus,
+  discoverProviderModels,
   isCloudflareAccountId,
   isPlausibleKey,
   listCatalog,
@@ -28,6 +29,8 @@ import {
   resolveBackendChain,
   resolveCloudflareAccounts,
   resolveProviderStatus,
+  setLiveModels,
+  splitModelRef,
 } from "./providers.ts";
 import type { CatalogItem, ProviderSpec } from "./providers.ts";
 import { KEY_SETS, PRESETS, glyphs, keybind, keycap, nextPreset, session, syncStatus } from "./state.ts";
@@ -776,27 +779,43 @@ async function runProviderLogin(ctx: any, provider: ProviderSpec): Promise<void>
     }
   }
 
-  const model = provider.defaultModel;
-  const url = buildEndpointUrl(provider, model, { apiKey, accountId });
-  ctx.ui.notify(`[pi-decision-eye] Verifying ${provider.label} (${model})...`, "info");
-  const probe = await probeBackend({
-    provider,
-    model,
-    ref: modelRef(provider.id, model),
-    url,
-    dialect: provider.dialect,
-    apiKey,
-    accountId,
-    source: "stored",
-  });
+  // Prefer the newest live catalog entry so freshly released decision models
+  // are used without waiting for a package update; fall back to the static default
+  // if the discovered head fails probing (for example, a gated preview model).
+  const discovered = await discoverProviderModels(provider, { apiKey });
+  const primaryCandidate = discovered[0] ?? provider.defaultModel;
+  const runProbe = async (candidate: string) => {
+    const url = buildEndpointUrl(provider, candidate, { apiKey, accountId });
+    ctx.ui.notify(`[pi-decision-eye] Verifying ${provider.label} (${candidate})...`, "info");
+    return probeBackend({
+      provider,
+      model: candidate,
+      ref: modelRef(provider.id, candidate),
+      url,
+      dialect: provider.dialect,
+      apiKey,
+      accountId,
+      source: "stored",
+    });
+  };
+  let model = primaryCandidate;
+  let probe = await runProbe(model);
+  if (!probe.ok && model !== provider.defaultModel && !/HTTP 40[13]\b/.test(probe.detail)) {
+    model = provider.defaultModel;
+    probe = await runProbe(model);
+  }
   if (!probe.ok) {
     ctx.ui.notify(`[pi-decision-eye] Login failed for ${provider.label}: ${probe.detail}. Nothing was saved.`, "error");
     return;
   }
 
+  if (discovered.length > 0 && model === primaryCandidate) setLiveModels(provider.id, discovered);
   saveCredential(provider.id, { apiKey, ...(accountId ? { accountId } : {}) });
   session.latencyMs.set(provider.id, probe);
-  const wired = autoWireBackend(provider.id, model);
+  // Auto-wired refs track the freshest catalog model (`provider:` = empty model
+  // resolves to modelsForProvider()[0] at runtime), so new releases apply
+  // automatically. Manually assigned refs in the Models screen stay pinned.
+  const wired = autoWireBackend(provider.id, "");
   syncStatus(ctx, wired.config.preset, resolveBackendChain(wired.config)[0]?.model);
   ctx.ui.notify(
     `[pi-decision-eye] Connected ${provider.label} (${probe.detail})${wired.assigned ? ` · auto-set as ${wired.assigned}` : ""}.`,
@@ -869,6 +888,24 @@ export async function showProvidersScreen(ctx: any, back = false): Promise<void 
 // 4. Models Screen (/decision models) — Connected-first, [A] All, Primary/Fallback
 // ============================================================================
 
+function resolveCatalogSlot(ref: string, catalog: CatalogItem[]): { item: CatalogItem; autoLatest: boolean } | undefined {
+  if (!ref) return undefined;
+  const exact = catalog.find((c) => c.ref === ref);
+  if (exact) return { item: exact, autoLatest: false };
+  const { providerId, model } = splitModelRef(ref);
+  if (!model && providerId) {
+    const tracked = catalog.find((c) => c.providerId === providerId);
+    if (tracked) return { item: tracked, autoLatest: true };
+  }
+  return undefined;
+}
+
+function formatSlotSummary(ref: string, catalog: CatalogItem[]): string {
+  const slot = resolveCatalogSlot(ref, catalog);
+  if (!slot) return ref || "(auto)";
+  return `${slot.item.model} (${slot.item.providerShort}${slot.autoLatest ? ", auto-latest" : ""})`;
+}
+
 class ModelsScreen {
   private readonly filter: FilterBar;
   private readonly soft: (t: string) => string;
@@ -915,15 +952,19 @@ class ModelsScreen {
     this.index = (this.index + delta + rows.length) % rows.length;
   }
 
+  private effectiveRef(ref: string): string {
+    return resolveCatalogSlot(ref, this.catalog)?.item.ref ?? "";
+  }
+
   private assign(slot: "primary" | "fallback"): void {
     const row = this.visibleRows()[this.index];
     if (!row) return;
     if (slot === "primary") {
-      this.primary = this.primary === row.ref ? "" : row.ref;
-      if (this.primary && this.fallback === this.primary) this.fallback = "";
+      this.primary = this.effectiveRef(this.primary) === row.ref ? "" : row.ref;
+      if (this.primary && this.effectiveRef(this.fallback) === row.ref) this.fallback = "";
     } else {
-      this.fallback = this.fallback === row.ref ? "" : row.ref;
-      if (this.fallback && this.primary === this.fallback) this.primary = "";
+      this.fallback = this.effectiveRef(this.fallback) === row.ref ? "" : row.ref;
+      if (this.fallback && this.effectiveRef(this.primary) === row.ref) this.primary = "";
     }
   }
 
@@ -957,9 +998,13 @@ class ModelsScreen {
     if (this.index >= rows.length) this.index = Math.max(0, rows.length - 1);
 
     const slotLabel = (ref: string, token: string) => {
-      const found = this.catalog.find((c) => c.ref === ref);
-      return found ? t.fg(token, `${found.model} (${found.providerShort})`) : t.fg("muted", "(auto)");
+      const slot = resolveCatalogSlot(ref, this.catalog);
+      if (!slot) return t.fg("muted", "(auto)");
+      return t.fg(token, `${slot.item.model} (${slot.item.providerShort}${slot.autoLatest ? ", auto-latest" : ""})`);
     };
+
+    const effectivePrimary = this.effectiveRef(this.primary);
+    const effectiveFallback = this.effectiveRef(this.fallback);
 
     const lines: string[] = [
       t.fg("accent", t.bold("Decision Eye · Models")),
@@ -986,9 +1031,9 @@ class ModelsScreen {
         : t.fg(item.configured ? "text" : "muted", padColumn(item.model, col));
 
       const role =
-        this.primary === item.ref
+        effectivePrimary === item.ref
           ? t.fg("accent", `${g.ok} primary `)
-          : this.fallback === item.ref
+          : effectiveFallback === item.ref
             ? t.fg("warning", `${g.ok} fallback`)
             : t.fg("dim", "—         ");
       const keyBadge = item.configured ? "" : ` ${t.fg("warning", "no key")}`;
@@ -1020,7 +1065,7 @@ export async function showModelsScreen(ctx: any, back = false): Promise<void | t
   const cfg = readConfig();
   if (ctx.mode !== "tui") {
     ctx.ui.notify(
-      `Decision Eye · Models\nPrimary: ${cfg.primary || "(auto)"} · Fallback: ${cfg.fallback || "(auto)"}`,
+      `Decision Eye · Models\nPrimary: ${formatSlotSummary(cfg.primary, catalog)} · Fallback: ${formatSlotSummary(cfg.fallback, catalog)}`,
       "info",
     );
     return;
@@ -1034,7 +1079,7 @@ export async function showModelsScreen(ctx: any, back = false): Promise<void | t
   writeConfig(next);
   syncStatus(ctx, next.preset, resolveBackendChain(next)[0]?.model);
   ctx.ui.notify(
-    `[pi-decision-eye] Models saved · primary ${next.primary || "(auto)"} · fallback ${next.fallback || "(auto)"}.`,
+    `[pi-decision-eye] Models saved · primary ${formatSlotSummary(next.primary, catalog)} · fallback ${formatSlotSummary(next.fallback, catalog)}.`,
     "info",
   );
 }

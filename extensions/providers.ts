@@ -179,9 +179,9 @@ export const PROVIDERS: ProviderSpec[] = [
     dialect: "gemini-decisions",
     keyEnv: "GEMINI_API_KEY",
     keyHint: "aistudio.google.com > API Keys",
-    defaultModel: "gemini-decision-1",
-    models: ["gemini-decision-1"],
-    usdPerMTok: { "gemini-decision-1": 0.1 },
+    defaultModel: "gemini-decision-2",
+    models: ["gemini-decision-2", "gemini-decision-1"],
+    usdPerMTok: { "gemini-decision-2": 0.1, "gemini-decision-1": 0.1 },
   },
   {
     id: "openai",
@@ -498,7 +498,7 @@ export function autoWireBackend(providerId: string, model: string): { assigned: 
     writeConfig(next);
     return { assigned: "primary", config: next };
   }
-  if (!cfg.fallback && cfg.primary !== ref) {
+  if (!cfg.fallback && splitModelRef(cfg.primary).providerId !== providerId) {
     const next = { ...cfg, fallback: ref };
     writeConfig(next);
     return { assigned: "fallback", config: next };
@@ -689,20 +689,7 @@ export async function resolveCloudflareAccounts(token: string, fetchImpl: typeof
 export async function refreshLiveModels(store: AuthStore = readAuthStore(), fetchImpl: typeof fetch = fetch): Promise<void> {
   const tasks: Promise<void>[] = [];
 
-  // OpenRouter public decision model catalog
-  if (resolveProviderStatus(providerById("openrouter")!, store).configured) {
-    tasks.push(
-      fetchImpl("https://openrouter.ai/api/v1/models?output_modalities=decisions", { signal: AbortSignal.timeout(3500) })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json: any) => {
-          const ids = (json?.data ?? []).map((m: any) => String(m?.id ?? "")).filter(Boolean);
-          if (ids.length > 0) setLiveModels("openrouter", ids);
-        })
-        .catch(() => {})
-    );
-  }
-
-  // Cloudflare Clef models
+  // Cloudflare Clef models (account-scoped endpoint)
   const cfStatus = resolveProviderStatus(providerById("cloudflare")!, store);
   if (cfStatus.configured && cfStatus.credential?.accountId && cfStatus.credential?.apiKey) {
     const { accountId, apiKey } = cfStatus.credential;
@@ -717,21 +704,7 @@ export async function refreshLiveModels(store: AuthStore = readAuthStore(), fetc
             .map((e: any) => String(e?.name ?? ""))
             .filter((name: string) => name.startsWith("@cf/cloudflare/clef"))
             .map((name: string) => name.slice(name.lastIndexOf("/") + 1));
-          if (ids.length > 0) setLiveModels("cloudflare", ids);
-        })
-        .catch(() => {})
-    );
-  }
-
-  // Nace.AI Drex models
-  if (resolveProviderStatus(providerById("nace")!, store).configured) {
-    tasks.push(
-      fetchImpl("https://console.nace.ai/v1/models", { signal: AbortSignal.timeout(3500) })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json: any) => {
-          const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : [];
-          const ids = list.map((m: any) => String(m?.id ?? m?.name ?? "")).filter(Boolean);
-          if (ids.length > 0) setLiveModels("nace", ids);
+          if (ids.length > 0) setLiveModels("cloudflare", sortModelsByRecency(ids));
         })
         .catch(() => {})
     );
@@ -748,14 +721,178 @@ export async function refreshLiveModels(store: AuthStore = readAuthStore(), fetc
         const decisionNames = json.models
           .map((m: any) => String(m?.name ?? "").replace(/:latest$/, ""))
           .filter((n: string) => /(clef|nimble|decider|tev1|jev|decide)/i.test(n));
-        if (decisionNames.length > 0) setLiveModels("ollama", decisionNames);
+        if (decisionNames.length > 0) setLiveModels("ollama", sortModelsByRecency(decisionNames));
       })
       .catch(() => {
         setOllamaReachable(false);
       })
   );
 
+  // Universal catalog sweep for configured cloud providers with `/models` endpoints.
+  // Uses resolveProviderStatus so env > stored credential precedence matches runtime.
+  for (const id of Object.keys(DISCOVERY)) {
+    const provider = providerById(id);
+    if (!provider) continue;
+    const status = resolveProviderStatus(provider, store);
+    if (!status.configured) continue;
+    tasks.push(
+      discoverProviderModels(provider, status.credential, fetchImpl).then((ids) => {
+        if (ids.length > 0) setLiveModels(id, ids);
+      })
+    );
+  }
+
   await Promise.allSettled(tasks);
+}
+
+// --- Universal decision model catalog discovery ---
+
+interface DiscoverySpec {
+  url: string;
+  filter: RegExp;
+  stripPrefix?: string;
+  publicCatalog?: boolean;
+  preserveOrder?: boolean;
+  paginate?: boolean;
+}
+
+/**
+ * `/models` endpoint + decision-only filter per provider. All endpoints fail soft:
+ * when unreachable or answering with an unexpected shape, the static catalog
+ * keeps working, so a missing or incompatible endpoint never breaks the guard.
+ */
+const DISCOVERY: Record<string, DiscoverySpec> = {
+  liquid: { url: "https://api.liquid.ai/decisions/v1/models", filter: /^d\d/i },
+  perplexity: { url: "https://api.perplexity.ai/v1/models", filter: /decider/i },
+  inception: { url: "https://api.inceptionlabs.ai/v1/models", filter: /decide/i },
+  baseten: { url: "https://inference.baseten.co/v1/models", filter: /bison|mammoth|elephant|groundhog|joey/i },
+  nace: { url: "https://console.nace.ai/v1/models", filter: /.+/, publicCatalog: true },
+  typesafe: { url: "https://api.typesafe.ai/v1/models", filter: /jev/i },
+  openrouter: {
+    url: "https://openrouter.ai/api/v1/models?output_modalities=decisions",
+    filter: /.+/,
+    publicCatalog: true,
+    preserveOrder: true,
+  },
+  opper: { url: "https://api.opper.ai/v3/compat/v1/models", filter: /jev|ultra|decider|reflex|decision/i },
+  gemini: {
+    url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+    filter: /decision/i,
+    stripPrefix: "models/",
+    paginate: true,
+  },
+  openai: { url: "https://api.openai.com/v1/models", filter: /luna|decision/i },
+  celeris: { url: "https://inference.celeris.ai/celeris-1-decision/v1/models", filter: /celeris/i },
+  fastino: { url: "https://api.fastino.ai/v1/models", filter: /glide|fastino/i },
+  subquadratic: { url: "https://api.subq.ai/v1/models", filter: /subq|snap/i },
+  upstage: { url: "https://api.upstage.ai/v1/models", filter: /decide/i },
+};
+
+/** Pulls decision-capable model ids out of `{data}`, `{models}`, or array payloads. */
+function extractModelIds(json: any): string[] {
+  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
+  return list
+    .filter((m: any) => {
+      if (!Array.isArray(m?.supported_endpoints)) return true;
+      return m.supported_endpoints.some((ep: unknown) => /decision|systemone/i.test(String(ep)));
+    })
+    .map((m: any) => String(m?.id ?? m?.name ?? ""))
+    .filter(Boolean);
+}
+
+/**
+ * Version-aware ordering: `latest` aliases first (`-latest` and `:latest`),
+ * then models by primary version descending (`gemini-decision-2` before
+ * `gemini-decision-1-003` and `gemini-decision-1.5-exp-0827`), stable before
+ * prerelease/dated snapshots, unversioned ids last in discovery order.
+ */
+export function sortModelsByRecency(ids: string[]): string[] {
+  const parse = (id: string) => {
+    const latest = /(?:^|[-./:])latest$/i.test(id);
+    const cleaned = id
+      .replace(/(?:^|[-./:])latest$/i, "")
+      .replace(/(?:^|[-_])\d+(?:\.\d+)?[bm](?=$|[-_])/gi, "");
+    const matches = [...cleaned.matchAll(/(\d+(?:\.\d+)*)/g)].map((m) => m[1].split(".").map(Number));
+    const version = matches[0] ?? null;
+    const revision = matches.slice(1).flat();
+    const prerelease = /(?:^|[-_.])(?:exp|preview|alpha|beta)(?:$|[-_.])/i.test(id);
+    return { latest, version, revision, prerelease };
+  };
+  const cmpNums = (a: number[], b: number[]): number => {
+    for (let i = 0; i < Math.max(a.length, b.length); i++) {
+      const d = (b[i] ?? 0) - (a[i] ?? 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  };
+  return ids
+    .map((id, index) => ({ id, index, ...parse(id) }))
+    .sort((x, y) => {
+      if (x.latest !== y.latest) return x.latest ? -1 : 1;
+      if (x.version && y.version) {
+        const v = cmpNums(x.version, y.version);
+        if (v !== 0) return v;
+        if (x.prerelease !== y.prerelease) return x.prerelease ? 1 : -1;
+        // Prefer clean version aliases (gemini-decision-2) over pinned/dated snapshots (gemini-decision-2-001)
+        if ((x.revision.length === 0) !== (y.revision.length === 0)) return x.revision.length === 0 ? -1 : 1;
+        const r = cmpNums(x.revision, y.revision);
+        if (r !== 0) return r;
+        return x.index - y.index;
+      }
+      if (x.version) return -1;
+      if (y.version) return 1;
+      return x.index - y.index;
+    })
+    .map((e) => e.id);
+}
+
+/**
+ * Fetches the live model catalog for one provider using its explicit credential or env key.
+ * Returns decision model ids newest-first (or server order when preserveOrder is set),
+ * or an empty array when the endpoint is missing, blocked, or malformed. Never throws.
+ */
+export async function discoverProviderModels(
+  provider: ProviderSpec,
+  credential: { apiKey?: string } | undefined,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string[]> {
+  const spec = DISCOVERY[provider.id];
+  if (!spec) return [];
+  const apiKey = credential?.apiKey?.trim() || process.env[provider.keyEnv]?.trim() || "";
+  if (!apiKey && !provider.keyOptional && !spec.publicCatalog) return [];
+  try {
+    const headers: Record<string, string> = {};
+    if (apiKey && !spec.publicCatalog) {
+      if (provider.dialect === "gemini-decisions") headers["x-goog-api-key"] = apiKey;
+      else headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const rawIds: string[] = [];
+    let pageToken = "";
+    const maxPages = spec.paginate ? 3 : 1;
+    for (let page = 0; page < maxPages; page++) {
+      const url = pageToken
+        ? `${spec.url}${spec.url.includes("?") ? "&" : "?"}pageToken=${encodeURIComponent(pageToken)}`
+        : spec.url;
+      const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(3500) });
+      if (!res.ok) return rawIds.length > 0 ? finalizeDiscoveredIds(rawIds, spec) : [];
+      const json: any = await res.json();
+      rawIds.push(...extractModelIds(json));
+      pageToken = spec.paginate && typeof json?.nextPageToken === "string" ? json.nextPageToken : "";
+      if (!pageToken) break;
+    }
+
+    return finalizeDiscoveredIds(rawIds, spec);
+  } catch {
+    return [];
+  }
+}
+
+function finalizeDiscoveredIds(rawIds: string[], spec: DiscoverySpec): string[] {
+  let ids = rawIds;
+  if (spec.stripPrefix) ids = ids.filter((id) => id.startsWith(spec.stripPrefix!)).map((id) => id.slice(spec.stripPrefix!.length));
+  ids = [...new Set(ids.filter((id) => spec.filter.test(id)))];
+  return spec.preserveOrder ? ids : sortModelsByRecency(ids);
 }
 
 // --- Live Connectivity & Latency Probe ---
