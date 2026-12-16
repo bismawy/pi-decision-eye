@@ -11,14 +11,18 @@ import {
   buildWirePayload,
   decideWithFailover,
   discoverProviderModels,
+  modelsForProvider,
   parseWireResponse,
   providerById,
+  refreshLiveModels,
+  resolveBackendChain,
   resolveCloudflareAccounts,
+  setLiveModels,
   sortModelsByRecency,
   splitModelRef,
 } from "../extensions/providers.ts";
 import { session } from "../extensions/state.ts";
-import { readConfig, readUsageWindow } from "../extensions/store.ts";
+import { readConfig, readUsageWindow, saveCredential } from "../extensions/store.ts";
 
 describe("Built-in 17 providers & 3 wire dialect adapters", () => {
   it("ships all 17 verified decision providers including Decision Index entries", () => {
@@ -175,25 +179,101 @@ describe("Built-in 17 providers & 3 wire dialect adapters", () => {
       sortModelsByRecency(["mercury-decide", "jev-1.14"]),
       ["jev-1.14", "mercury-decide"],
     );
+    // Colon :latest aliases (Liquid) outrank concrete versions
+    assert.deepEqual(
+      sortModelsByRecency(["d1.2", "d1:latest", "d1-ultra:latest", "d1.3-ultra"]),
+      ["d1:latest", "d1-ultra:latest", "d1.3-ultra", "d1.2"],
+    );
+    // Dated/revision suffixes and parameter sizes never outrank higher major versions
+    assert.deepEqual(
+      sortModelsByRecency(["gemini-decision-1-003", "gemini-decision-1.5-exp-0827", "gemini-decision-2", "gemini-decision-2-001"]),
+      ["gemini-decision-2", "gemini-decision-2-001", "gemini-decision-1.5-exp-0827", "gemini-decision-1-003"],
+    );
+    assert.deepEqual(
+      sortModelsByRecency(["gpt-6-luna-2026-10-01", "gpt-6-luna"]),
+      ["gpt-6-luna", "gpt-6-luna-2026-10-01"],
+    );
+    assert.deepEqual(
+      sortModelsByRecency(["baseten-mammoth-27b", "baseten-bison-v2"]),
+      ["baseten-bison-v2", "baseten-mammoth-27b"],
+    );
   });
 
-  it("discovers gemini decision models from the shared models endpoint, stripping models/ prefix", async () => {
+  it("discovers gemini decision models with pageSize=1000 and pagination across nextPageToken", async () => {
+    const requestedUrls = [];
     const fakeFetch = async (url) => {
-      assert.ok(String(url).includes("generativelanguage.googleapis.com/v1beta/models"));
+      const s = String(url);
+      requestedUrls.push(s);
+      if (!s.includes("pageToken=")) {
+        return new Response(
+          JSON.stringify({
+            models: [
+              { name: "models/gemini-decision-1" },
+              { name: "models/gemini-3-flash" },
+            ],
+            nextPageToken: "page-2",
+          }),
+          { status: 200 },
+        );
+      }
       return new Response(
         JSON.stringify({
-          models: [
-            { name: "models/gemini-decision-1" },
-            { name: "models/gemini-decision-2" },
-            { name: "models/gemini-3-flash" },
-          ],
+          models: [{ name: "models/gemini-decision-2" }],
         }),
         { status: 200 },
       );
     };
     const gemini = providerById("gemini");
     const ids = await discoverProviderModels(gemini, { apiKey: "dummy" }, fakeFetch);
+    assert.equal(requestedUrls.length, 2);
+    assert.ok(requestedUrls[0].includes("pageSize=1000"));
+    assert.ok(requestedUrls[1].includes("pageToken=page-2"));
     assert.deepEqual(ids, ["gemini-decision-2", "gemini-decision-1"]);
+  });
+
+  it("excludes non-decision chat models on inception, upstage, and openai catalogs", async () => {
+    const inceptionIds = await discoverProviderModels(
+      providerById("inception"),
+      { apiKey: "dummy" },
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [
+              { id: "mercury-2", supported_endpoints: ["chat.completions"] },
+              { id: "mercury-3", supported_endpoints: ["chat.completions"] },
+              { id: "mercury-decide", supported_endpoints: ["decisions"] },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    assert.deepEqual(inceptionIds, ["mercury-decide"]);
+
+    const upstageIds = await discoverProviderModels(
+      providerById("upstage"),
+      { apiKey: "dummy" },
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [{ id: "solar-pro2" }, { id: "solar-mini-4.5" }, { id: "solar-decide" }, { id: "solar-decide-flash" }],
+          }),
+          { status: 200 },
+        ),
+    );
+    assert.deepEqual(upstageIds, ["solar-decide", "solar-decide-flash"]);
+
+    const openaiIds = await discoverProviderModels(
+      providerById("openai"),
+      { apiKey: "dummy" },
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: [{ id: "gpt-6.1" }, { id: "gpt-6-mini" }, { id: "gpt-6-luna" }],
+          }),
+          { status: 200 },
+        ),
+    );
+    assert.deepEqual(openaiIds, ["gpt-6-luna"]);
   });
 
   it("discovers openai-style catalogs through data[] and filters decision ids", async () => {
@@ -229,12 +309,55 @@ describe("Built-in 17 providers & 3 wire dialect adapters", () => {
     assert.deepEqual(await discoverProviderModels(providerById("ollama"), {}, async () => { throw new Error("should not be called"); }), []);
   });
 
-  it("auto-wired refs with an empty model track the freshest catalog model", () => {
+  it("auto-wired refs resolve dynamically to newly discovered models and avoid duplicate-provider fallback", () => {
     process.env.PI_DECISION_EYE_HOME = mkdtempSync(join(tmpdir(), "dec-eye-track-"));
+    saveCredential("gemini", { apiKey: "dummy-gemini-key" });
+
+    // Re-login on an already-pinned primary provider must not fill fallback with the same provider
+    autoWireBackend("gemini", "gemini-decision-1");
+    const relogin = autoWireBackend("gemini", "");
+    assert.equal(relogin.assigned, null);
+    assert.equal(readConfig().fallback, "");
+
+    // Fresh auto-wire tracks the newest live catalog model at runtime
+    process.env.PI_DECISION_EYE_HOME = mkdtempSync(join(tmpdir(), "dec-eye-track2-"));
+    saveCredential("gemini", { apiKey: "dummy-gemini-key" });
     const wired = autoWireBackend("gemini", "");
+    assert.equal(wired.assigned, "primary");
     assert.equal(readConfig().primary, "gemini:");
-    const parsed = splitModelRef(readConfig().primary);
-    assert.equal(parsed.providerId, "gemini");
-    assert.equal(parsed.model, "");
+    assert.deepEqual(splitModelRef(readConfig().primary), { providerId: "gemini", model: "" });
+
+    setLiveModels("gemini", ["gemini-decision-3", "gemini-decision-2"]);
+    const chain = resolveBackendChain();
+    assert.equal(chain[0]?.model, "gemini-decision-3");
+    assert.equal(chain[0]?.ref, "gemini:gemini-decision-3");
+  });
+
+  it("refreshLiveModels respects env > stored credential precedence and updates modelsForProvider", async () => {
+    const prevKey = process.env.GEMINI_API_KEY;
+    try {
+      process.env.PI_DECISION_EYE_HOME = mkdtempSync(join(tmpdir(), "dec-eye-refresh-"));
+      saveCredential("gemini", { apiKey: "stale-dummy-key" });
+      process.env.GEMINI_API_KEY = "env-dummy-key";
+
+      let seenKey = "";
+      const fakeFetch = async (url, init) => {
+        if (String(url).includes("generativelanguage.googleapis.com")) {
+          seenKey = init?.headers?.["x-goog-api-key"] ?? "";
+          return new Response(
+            JSON.stringify({ models: [{ name: "models/gemini-decision-2" }, { name: "models/gemini-decision-4" }] }),
+            { status: 200 },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      await refreshLiveModels(undefined, fakeFetch);
+      assert.equal(seenKey, "env-dummy-key");
+      assert.deepEqual(modelsForProvider(providerById("gemini")), ["gemini-decision-4", "gemini-decision-2"]);
+    } finally {
+      if (prevKey === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevKey;
+    }
   });
 });

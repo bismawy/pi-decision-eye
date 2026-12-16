@@ -35,7 +35,7 @@ function publishStatus(ctx: any): void {
 }
 
 export default function (pi: ExtensionAPI) {
-  // 1. Session start: discover live decision models (OpenRouter, Cloudflare, Nace.AI, local Ollama) and sync footer.
+  // 1. Session start: discover live decision models across configured providers + local Ollama and sync footer.
   pi.on("session_start", async (_event: any, ctx: any) => {
     await refreshLiveModels();
     publishStatus(ctx);
