@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-16
+
 ### Added
 - Universal live model discovery across 12 cloud providers (Gemini, Perplexity, Liquid, Inception, Baseten, TypeSafe, Opper, OpenAI, Celeris, Fastino, Subquadratic, Upstage) via their `/models` catalog endpoints, with version-aware newest-first ordering and fail-soft fallback to the static catalog.
 - Auto-wired primary/fallback slots now track the freshest catalog model (`provider:` refs), so new decision model releases like Gemini Decision 2 apply automatically without a package update. Manual assignments in `/decision models` remain pinned.
